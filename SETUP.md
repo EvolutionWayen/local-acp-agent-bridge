@@ -6,6 +6,20 @@
 
 你是一个安装代理。按以下步骤在当前机器上配置一个本地 ACP Agent，并接入 T3 Code。每一步都要实际执行并进行验证；不要只给说明。遇到需要用户提供的内容（凭据、上游客户端路径）时，只问一次并明确需要的格式；不要猜测。
 
+### 步骤 0 — 先判断上游是不是 Agent（2026-12-05 新增，不可跳过）
+
+在写任何桥接代码前，先回答：**上游有没有原生工具调用？**
+
+1. 找本地 agent 痕迹：应用数据目录下有没有 `.sessions/`、`trajectory.jsonl`、`agent_mode/workspace` 一类结构。
+2. 抓真实请求：桌面 App 用 `--remote-debugging-port` + CDP `Network.enable`，读 `/chat/completion` 等端点的 `postData`。
+3. 解前端 bundle：`strings` 或解包 JS，搜 `tool_calls`、`function`、`sandbox`、`agent_mode`。
+
+判定：
+- 有结构化 `tool_calls` 或本地工具运行时 → **原生 Agent，走翻译层**（见 `docs/native-agent-discovery.md`）。
+- 只有纯文本 chat completion → 才写 prompt 伪协议 + 回合守卫。
+
+把判定结果写进桥接注释，附证据（文件路径 / 抓包字段名），后续维护者不再重复踩坑。
+
 ### 前置条件检查
 
 1. 确认已安装 Node.js 18+：`node --version`。

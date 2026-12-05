@@ -18,18 +18,31 @@ T3 接本地 Agent 的本质是：**T3 作为 ACP Client，用 stdio 拉起你�
 
 ## 仓库内容
 
+- `docs/native-agent-discovery.md` — **先分清上游是聊天接口还是 Agent**：识别信号、协议字段族、事件翻译、豆包实测量化数据
 - `docs/acp-integration-spec.md` — 完整技术方案与规范（协议细节、实测坑位、验收矩阵）
 - `docs/integration-checklist.md` — 新 Agent 接入检查清单
 - `examples/acp-bridge-template.mjs` — 可复制的最小 ACP 桥接骨架
 - `SETUP.md` — **给 AI 的执行式配置协议**：打开后让 AI 按步骤自动完成本地配置
 
-## 五条硬规则
+## 六条硬规则
 
-1. `initialize` 返回 `agentCapabilities`（不是 `capabilities`）；`promptCapabilities` 用 boolean，否则附件静默丢失。
-2. stdout 只写 ACP NDJSON JSON-RPC；日志走 stderr。
-3. 一个 T3 线程用 `T3CODE_THREAD_ID` 映射到唯一上游会话；ACP sessionId 变化也复用。
-4. T3 Provider 切换自带 bounded handoff；桥接检测到 handoff 就不再注入自有历史。
-5. 限流/风控：全局单流锁 + 最小间隔 + 指数冷却透明等待 + 仅在流为空时幂等重试。
+1. **先判断上游是不是 Agent**：有 `tool_calls` / 本地工具运行时，就用原生循环；没有才写 prompt 伪协议。顺序反了会把 Agent 写成聊天机器人。
+2. `initialize` 返回 `agentCapabilities`（不是 `capabilities`）；`promptCapabilities` 用 boolean，否则附件静默丢失。
+3. stdout 只写 ACP NDJSON JSON-RPC；日志走 stderr。
+4. 一个 T3 线程用 `T3CODE_THREAD_ID` 映射到唯一上游会话；ACP sessionId 变化也复用。原生 Agent 还要持久化 `sandboxId`。
+5. T3 Provider 切换自带 bounded handoff；桥接检测到 handoff 就不再注入自有历史。
+6. 限流/风控：全局单流锁 + 最小间隔 + 指数冷却透明等待 + 仅在流为空时幂等重试。
+
+## 一页速查：原生 vs 伪协议
+
+| 信号 | 结论 |
+|---|---|
+| 上游返回结构化 `tool_calls` | 原生，直接用 |
+| 有本地 `trajectory.jsonl` / agent workspace | 原生，直接用 |
+| 有 `agent_mode` / `sandbox` / `runtime_type` 字段 | 原生，但要把参数带全（少一个就掉云端） |
+| 只有纯文本 chat completion | 才写伪协议 + 回合守卫 |
+
+案例：豆包工作（DoubaoWork）41 个工具、13,409 次实测调用，改造后桥接从 1,648 行伪协议降为翻译层。详见 `docs/native-agent-discovery.md`。
 
 ## 快速开始
 

@@ -28,6 +28,16 @@
 - [ ] 模型/档位切换后，后续请求真实使用新值。
 - [ ] 能力变化时递增 `agentInfo.version`（失效 T3 的 `acp-model-options-<hash>.json` 学习缓存）。
 
+## D0. 先判断上游是不是 Agent（2026-12-05 新增）
+
+- [ ] 已确认上游有无原生工具调用：轨迹文件 / 网络抓包 / bundle 三选一有证据。
+- [ ] 有原生 Agent → 走「翻译层」，**不写** prompt 伪协议。
+- [ ] 请求参数类型正确：哪些字段是对象、哪些是 JSON 字符串（类型混用会报 invalid param）。
+- [ ] 会话状态里持久化了 `sandboxId` / `runtimeId`，按线程复用。
+- [ ] 工具事件按 `toolCallId:state` 去重，start/done 各发一次。
+- [ ] 原生流结束后不重发完整正文（避免显示两遍）。
+- [ ] 验证过沙箱默认 cwd 与 T3 项目目录的关系；不一致时 prompt 里明确绝对路径约定。
+
 ## D. 流式与工具
 
 - [ ] 文本走 `agent_message_chunk`；思考走 `agent_thought_chunk`。

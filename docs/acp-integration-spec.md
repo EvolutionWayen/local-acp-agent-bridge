@@ -258,6 +258,17 @@ function stateKey(sessionId) {
 
 ## 6. 流式、工具与权限
 
+> **前置判断（2026-12-05 新增）**：如果上游有原生工具调用（`tool_calls` / 本地 agent 运行时 / `agent_mode`+`sandbox` 字段），走 6.0 的「原生 Agent 模式」，不要写 6.2 的伪协议。判断方法与完整案例见 `docs/native-agent-discovery.md`。
+
+### 6.0 原生 Agent 模式（优先）
+
+- 桥接只做**事件翻译**，不执行工具、不做回合守卫。
+- 上游事件 → ACP：文本 `agent_message_chunk`；思考 `agent_thought_chunk`；工具开始 `tool_call`；工具结束 `tool_call_update`；用量 `usage_update`。
+- 工具事件必须**按状态去重**（同一 toolCallId 的 start/done 各发一次）。
+- 会话状态除 `conversationId` 外，还要持久化上游的 `sandboxId` / `runtimeId`，按 `T3CODE_THREAD_ID` 复用。
+- 原生模式下正文已流过，结果卡**不要重发结论**，只补成果清单。
+- 沙箱默认 cwd 常常不是 T3 项目目录：协议字段能改则改，改不了就在 prompt 里明确「项目目录 X，全部用绝对路径，产物写回 X」。
+
 ### 6.1 流式消息
 
 - 正文：`session/update` → `agent_message_chunk`（`content:{type:'text',text}`）。

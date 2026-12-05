@@ -54,6 +54,8 @@ function newSession(params, saved = {}) {
     lastContextAt: saved.lastContextAt || null,
     nativeConversationId: saved.nativeConversationId || undefined,
     localConversationId: saved.localConversationId || `local_${randomUUID()}`,
+    // 原生 Agent：上游的执行实例（豆包叫 sandboxId），必须按线程复用
+    sandboxId: saved.sandboxId || `sandbox-${randomUUID()}`,
     history: [],
   };
 }
@@ -94,8 +96,43 @@ a.onRequest(methods.agent.session.prompt, async (ctx) => {
     ? prompt.filter(p => p?.type === 'text').map(p => p.text).join('')
     : String(prompt || '');
   try {
-    // 生产实现：ctx.params.cwd / 工具说明 / 项目规则 / T3 handoff 检测 / 附件解析
+    // 生产实现：ctx.params.cwd / 项目规则 / T3 handoff 检测 / 附件解析
+    const seenTools = new Set();
     for await (const chunk of upstream(question, s, controller.signal)) {
+      // 原生 Agent 的工具事件：{tool:{id, operation, result, exitCode, finished, kind}}
+      if (chunk.tool) {
+        const t = chunk.tool;
+        const toolCallId = `nap_${t.id}`;
+        const key = `${toolCallId}:${t.finished ? 'done' : 'start'}`;
+        if (seenTools.has(key)) continue;
+        seenTools.add(key);
+        if (!t.finished) {
+          await ctx.client.notify(methods.client.session.update, {
+            sessionId,
+            update: {
+              sessionUpdate: 'tool_call',
+              toolCallId,
+              title: t.operation ? `执行：${String(t.operation).slice(0, 120)}` : '执行中',
+              name: t.kind || 'tool',
+              kind: t.kind === 'shell' ? 'execute' : 'other',
+              status: 'in_progress',
+              rawInput: { operation: t.operation },
+            },
+          });
+        } else {
+          await ctx.client.notify(methods.client.session.update, {
+            sessionId,
+            update: {
+              sessionUpdate: 'tool_call_update',
+              toolCallId,
+              status: t.exitCode === 0 || t.exitCode == null ? 'completed' : 'failed',
+              content: t.result ? [{ type: 'content', content: { type: 'text', text: String(t.result) } }] : [],
+              rawOutput: { exitCode: t.exitCode },
+            },
+          });
+        }
+        continue;
+      }
       if (chunk.reasoning) {
         await ctx.client.notify(methods.client.session.update, {
           sessionId,
