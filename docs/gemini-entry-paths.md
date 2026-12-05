@@ -38,11 +38,49 @@
    `E… Failed to get OAuth token: … failed to ask the host for its oauth token: unavailable: dial tcp 127.0.0.1:61727: connection refused`
    → 拿不到 App 的 token，自己也活不成。所以「抄 App 的凭据」这条路必须有 App 进程在场。
 
-## 选型建议
+## 跑通的那条：换凭据，不换架构（2026-12-05 16:5x 实测成功）
 
-- **要立刻能用**：`gemini-cli --acp` 接进 T3，登录一次即可；额度走 Code Assist（按账号），不占 Antigravity 的桶。
-- **要 App 订阅额度 + 本地工具**：只能在 App 打开 agent 视图、hub 存活期间桥接；不可作为常驻方案。
-- **要 Antigravity 那套工具链**：把 CLI 侧重新登录到有额度的账号（配额随账号走，不必重建桥接）。
+结论：**不用桥接、不用 MITM、不用 0.72.0 的 CLI**。agy 的凭据只存一处，换掉它，所有入口一起回血。
+
+### 凭据只有一个位置
+
+```
+security find-generic-password -s gemini -a antigravity -w
+```
+
+service=`gemini`, account=`antigravity`，值是一个 base64 包住的 `token / auth_method / id_token_email`。
+App 内嵌的 `Gemini.app/Contents/Helpers/agy`、T3 的 `antigravity` provider、`~/.gemini/antigravity` 的 CLI，读的是同一份。
+
+### 换号的正确姿势：ACP `logout` → `authenticate`
+
+```js
+// initialize 后
+{ "id": 2, "method": "logout", "params": {} }
+{ "id": 3, "method": "authenticate", "params": { "methodId": "oauth-personal" } }
+```
+
+`authenticate` 不带浏览器前置动作也会返回 tier；**登录态由浏览器里已存在的 Google 会话静默完成**（loopback OAuth），所以不需要重新输密码。
+实测：`logout` 前 tier = `Google AI Pro`（旧号，周额度 100%），`logout` 后再 `authenticate` → tier = `Antigravity Starter Quota`，紧接着再跑一次 `--print` 就已 `ok`。
+
+### 验证（同一账号下任意一个入口都能过）
+
+| 入口 | 结果 |
+|---|---|
+| `agy --print "回复：ok"` | `ok`（不再 429） |
+| `Gemini.app/Contents/Helpers/agy acp` + prompt「读 repo/README.md 第一行」 | 工具 `File repo/README.md` 完成，回复 `# Local ACP Agent Bridge`，4 models / 15 commands |
+| T3 的 `antigravity` 二进制 `acp` 同上 | 同上，4 models / 16 commands，usage 30k tokens |
+| `GET :38425/quota` | 账号变为 `…0305@gmail.com`，`Gemini 周 62.6%` |
+
+### 所以 T3 里要做的只是
+
+1. 用 `antigravity` provider（已在用），选中 Gemini 4 Neon/Carbon/Hydrogen；旧线程若仍报 429，开新线程即可（provider 每个线程起新进程、重新取 token）。
+2. **别**再挂 `gemini-cli`（0.72.0）和 `gemini-app`（hub 桥接）——前者版本旧且是另一套认证面，后者依赖 App 的短命 hub。
+
+### 备份与回滚
+
+换号前把 keychain 值导出留档（`security find-generic-password … -w`），要回滚就写回同一个 service/account。
+
+## 反面模式（别再踩）
 
 ## 反面模式（别再踩）
 
