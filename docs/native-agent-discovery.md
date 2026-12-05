@@ -184,6 +184,64 @@ all[stateKey(sessionId)] = {
 
 ---
 
+## 4.5 执行器归谁：能不能不打开上游 App
+
+这是接入后最常被问的问题。答案取决于**工具循环跑在谁的进程里**。
+
+### 三种架构
+
+| 架构 | 工具执行者 | 桥接能否脱离 App | 判断依据 |
+|---|---|---|---|
+| A. 上游进程内执行 | 上游 App / 服务 | ❌ 必须常驻 | 关闭 App 后 `/chat/completion` 挂起、无工具结果 |
+| B. 设备级工具通道 | 桥接自己 | ✅ 可以 | `/tool_local/chunk_stream` 能收到工具命令，`upload_tool_call_result_v2` 能回传 |
+| C. 云端执行 | 上游服务端 | ✅ 可以 | 返回的是云端路径（如 `/home/user/...`） |
+
+### 豆包实测（架构 A）
+
+- App 打开：`/chat/completion` 正常，SSE 返回 `10019` 工具块。
+- App 关闭：`/chat/completion` **挂起无完成**（120 秒超时）；`chunk_stream` 只收到历史 sandbox 的 connect/disconnect，收不到本次工具命令。
+- 结论：工具由豆包 App 的本地运行时执行，**App 必须常驻**。
+
+### 折中方案：桥接自动拉起（推荐）
+
+不要让用户手动开 App，桥接在首个原生回合前自动后台拉起：
+
+```js
+function appRunning() {
+  try { execFileSync('pgrep', ['-f', '<AppProcessName>'], { stdio: 'ignore' }); return true; }
+  catch { return false; }
+}
+
+async function ensureApp(signal, log) {
+  if (appRunning()) return;
+  log('上游 App 未运行，正在后台拉起…');
+  execFileSync('/usr/bin/open', ['-g', '-a', '<AppPath>'], { stdio: 'ignore' }); // -g 不抢焦点
+  // 轮询进程 + 等工具运行时注册（实测 2–4 秒）
+  for (let i = 0; i < 50; i++) {
+    if (appRunning()) { await sleep(3000); return; }
+    await sleep(800);
+  }
+  throw new Error('App 启动超时');
+}
+```
+
+要点：
+- `open -g` 后台启动，不抢用户焦点。
+- 进程起来后再等几秒，让工具运行时完成注册。
+- 提供 `AUTOLAUNCH=0` 关闭开关，便于排障。
+- 自动拉起只解决「不用手动开」，**不能替代 App 进程本身**。
+
+### 真正的「无 App」需要什么（架构 B）
+
+桥接要实现三件事：
+1. 打开 `/alice/office/tool_local/chunk_stream`（设备级 SSE）。
+2. 收到工具命令后本地执行。
+3. 通过 `upload_tool_call_result_v2` 回传结果。
+
+前置条件：sandbox 实例要在服务端注册成功（`sandbox_info_report` 参数结构需完全对齐）。这条路可行，但属于下一阶段工程，不是配置能解决的。
+
+---
+
 ## 5. 第五步：什么时候仍然需要「伪工具协议」
 
 只有一种情况：**上游确实没有原生工具调用**（纯 chat completion）。
@@ -213,6 +271,8 @@ all[stateKey(sessionId)] = {
 - [ ] 文件写入真实落到 T3 项目目录（`ls` 验证）。
 - [ ] 正文不重复（原生流 + 结果卡不重发结论）。
 - [ ] 关闭原生模式（`DOUBAO_NATIVE_AGENT=0`）后旧路径仍可用。
+- [ ] 已确认执行器归属（A/B/C），并在 README 或桥接注释里写明。
+- [ ] 架构 A 已实现自动拉起（后台、不抢焦点），并实测「App 关闭 → 自动拉起 → 工具执行成功」。
 
 ---
 

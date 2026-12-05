@@ -42,6 +42,8 @@ T3 接本地 Agent 的本质是：**T3 作为 ACP Client，用 stdio 拉起你�
 | 有 `agent_mode` / `sandbox` / `runtime_type` 字段 | 原生，但要把参数带全（少一个就掉云端） |
 | 只有纯文本 chat completion | 才写伪协议 + 回合守卫 |
 
+**执行器归属**：工具跑在上游 App 进程里（架构 A）时，App 必须常驻；不要让用户手动开，桥接用 `open -g` 后台自动拉起即可。判断方法与三种架构见 `docs/native-agent-discovery.md` §4.5。
+
 案例：豆包工作（DoubaoWork）41 个工具、13,409 次实测调用，改造后桥接从 1,648 行伪协议降为翻译层。详见 `docs/native-agent-discovery.md`。
 
 ## 快速开始
