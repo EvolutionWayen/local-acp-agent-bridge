@@ -12,7 +12,7 @@ T3 接本地 Agent 的本质是：**T3 作为 ACP Client，用 stdio 拉起你�
 |---|---|---|
 | 协议层 | initialize / capabilities / NDJSON | Provider session failed to open |
 | 会话层 | T3 线程 ↔ 上游会话 | 每轮新建会话、上下文丢失 |
-| 能力层 | 模型目录、推理档位、配置项 | 模型选择器空、档位不显示 |
+| 能力层 | 模型目录、推理档位、配置项、命令/技能通告 | 模型选择器空、档位不显示、`/` 菜单里没有技能 |
 | 工作层 | 流式、工具、附件、上下文、限流 | 能聊不能干活、附件丢失 |
 | 运维层 | 进程生命周期、缓存、安全、验收 | 改代码不生效、旧缓存、密钥泄露 |
 
@@ -24,7 +24,7 @@ T3 接本地 Agent 的本质是：**T3 作为 ACP Client，用 stdio 拉起你�
 - `examples/acp-bridge-template.mjs` — 可复制的最小 ACP 桥接骨架
 - `SETUP.md` — **给 AI 的执行式配置协议**：打开后让 AI 按步骤自动完成本地配置
 
-## 六条硬规则
+## 七条硬规则
 
 1. **先判断上游是不是 Agent**：有 `tool_calls` / 本地工具运行时，就用原生循环；没有才写 prompt 伪协议。顺序反了会把 Agent 写成聊天机器人。
 2. `initialize` 返回 `agentCapabilities`（不是 `capabilities`）；`promptCapabilities` 用 boolean，否则附件静默丢失。
@@ -32,6 +32,7 @@ T3 接本地 Agent 的本质是：**T3 作为 ACP Client，用 stdio 拉起你�
 4. 一个 T3 线程用 `T3CODE_THREAD_ID` 映射到唯一上游会话；ACP sessionId 变化也复用。原生 Agent 还要持久化 `sandboxId`。
 5. T3 Provider 切换自带 bounded handoff；桥接检测到 handoff 就不再注入自有历史。
 6. 限流/风控：全局单流锁 + 最小间隔 + 指数冷却透明等待 + 仅在流为空时幂等重试。
+7. **命令/技能要主动通告**：T3 的 `/` 菜单只读当前 Provider 上报的 `available_commands_update`；`$name` 映射为 `/skill:name`。不发通告，菜单里就只有 T3 内置命令；通告了但没实现执行，等于骗用户。
 
 ## 一页速查：原生 vs 伪协议
 
@@ -60,7 +61,11 @@ npm install @agentclientprotocol/sdk
 #    commandArgs: ["/absolute/path/to/bridge.mjs"]
 #    详细字段见 docs/acp-integration-spec.md 第 2 节
 
-# 4. 跑验收矩阵
+# 4. 通告命令/技能（可选）
+#    session/new 后发 available_commands_update；$name 会显示成 /skill:name
+#    见 docs/acp-integration-spec.md §5.4
+
+# 5. 跑验收矩阵
 #    见 docs/integration-checklist.md 与 spec 第 11 节
 ```
 

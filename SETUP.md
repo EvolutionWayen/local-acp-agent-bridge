@@ -53,6 +53,30 @@
 3. 若报 `Provider session failed to open`：检查 `initialize` 是否返回 `agentCapabilities`，stdout 是否混入日志。
 4. 检查 `promptCapabilities`：`image`、`audio`、`embeddedContext` 必须是 boolean `true/false`，不能是 object，否则附件会被静默丢弃。
 
+### 步骤 3.5 — 通告命令与技能（2026-12-05 新增）
+
+T3 的 `/` 菜单不是全局技能库：它只显示「T3 内置命令 + 当前 Provider 上报的命令/技能」。ACP Agent 不发通告，菜单里就只有 `/model` 等内置项。
+
+1. 选定技能目录（用户级、稳定目录，例如 `~/.agents/skills`、`~/.claude/skills` 或上游自己的技能池），扫描每个子目录的 `SKILL.md`，读取 frontmatter 的 `name` / `description`。
+2. 在 `session/new` 响应发出后立刻发送 `available_commands_update`（`session/load`、`session/resume` 也要发）：
+   ```js
+   await ctx.client.notify(methods.client.session.update, {
+     sessionId,
+     update: {
+       sessionUpdate: 'available_commands_update',
+       availableCommands: [
+         { name: '$gflow-media', description: '...' }, // T3 显示 /skill:gflow-media，选中插入 $name
+         { name: 'compact', description: '...' },      // 普通命令：显示 /compact，选中插入 /name
+       ],
+     },
+   });
+   ```
+   注意 T3 的 Provider 探针只等 **500ms**：先回 `session/new` 响应，再 `setTimeout(0)` 发通告，不要在通告前 `await` 网络请求；首轮 prompt 再补发一次兜底。
+3. 实现执行侧：T3 只负责把 `$name ` 插入 prompt，不会自动加载 `SKILL.md`。桥接必须在 prompt 里解析 `$name`，注入技能根目录/`SKILL.md` 引导，或调用上游原生技能。原生 Agent 读不到工作区外文件时，直接把 `SKILL.md` 全文注入。
+4. 验证：T3 里输入 `/`，应出现 `/skill:name`；选中后 prompt 里出现 `$name`；桥接日志/输出里能看到技能引导。**只显示不执行不算通过**。
+
+作用域注意：ACP 的 `available_commands_update` 没有 cwd 维度，T3 按 Provider/Instance 级能力处理。只通告用户级/稳定技能，不要把项目级技能塞进去，否则不同线程会串。
+
 ### 步骤 4 — 验证会话映射与上下文
 
 1. 连续发两条消息，确认上游 conversationId 不变、上下文连续。
@@ -69,7 +93,7 @@
 
 ### 步骤 6 — 验收矩阵
 
-逐项跑 `docs/integration-checklist.md`：协议、会话、能力、流式、工具、附件、上下文、限流、用量、子智能体、T3 端到端。
+逐项跑 `docs/integration-checklist.md`：协议、会话、能力、命令/技能、流式、工具、附件、上下文、限流、用量、子智能体、T3 端到端。
 
 ### 步骤 7 — 完成条件
 
@@ -80,6 +104,7 @@
 - 切换 Provider 后上下文连续且不翻倍
 - 附件进入 prompt，图片能被上游解析
 - 工具执行有权限流程、路径受限、可取消
+- `/` 菜单出现 `/skill:name`，选中后桥接能真正执行（不是只显示）
 - 子智能体 `delegate_task` 能回传结果
 
 报告时给出：Provider ID、桥接绝对路径、验收矩阵结果、任何未完成项及原因。不要声称未验证的能力已通过。

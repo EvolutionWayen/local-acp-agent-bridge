@@ -1,4 +1,4 @@
-# 本地 ACP 接入 T3：检查清单（2026-12-03）
+# 本地 ACP 接入 T3：检查清单（2026-12-03 初版，2026-12-05 更新）
 
 > 新接入一个本地 ACP Agent 时逐项勾选；任何一项未过，先不要交付。
 
@@ -27,6 +27,18 @@
 - [ ] `setConfigOption` 校验值、持久化、返回完整 configOptions。
 - [ ] 模型/档位切换后，后续请求真实使用新值。
 - [ ] 能力变化时递增 `agentInfo.version`（失效 T3 的 `acp-model-options-<hash>.json` 学习缓存）。
+
+## C2. 命令与技能（2026-12-05 新增）
+
+- [ ] `session/new`、`session/load`、`session/resume` 后发送 `available_commands_update`。
+- [ ] 技能命令名用 `$name`（T3 显示 `/skill:name`，选中插入 `$name `）；普通命令不带 `$`。
+- [ ] `description` 非空；名称稳定、唯一、小写 kebab-case。
+- [ ] T3 的 `/` 菜单能看到技能；输入 `$` 能过滤；选中后 prompt 里出现 `$name`。
+- [ ] 桥接能解析 `$name` 并**真正执行**（注入 `SKILL.md` / 技能引导 / 调用上游技能），不是只显示。
+- [ ] 只通告用户级/稳定技能；项目级技能不塞进 Instance 级通告。
+- [ ] 通告在 Provider 探针 500ms 窗口内送达；首轮 prompt 有补发兜底。
+- [ ] 技能目录在沙箱外时，有 `SKILL.md` 全文注入兜底。
+- [ ] 重启 T3 后新 Provider 进程生效，菜单刷新。
 
 ## D0. 先判断上游是不是 Agent（2026-12-05 新增）
 
@@ -84,6 +96,7 @@
 
 - [ ] T3 Provider Instance 已添加（driver `acpRegistry`，source local，command/args）。
 - [ ] T3 模型选择器能看到模型和推理档位。
+- [ ] T3 `/` 菜单能看到 `/skill:name`，选中后桥接能执行成功。
 - [ ] `t3 thread send ... --wait --json` 返回 `completed` 和正确 reply。
 - [ ] 连续多轮同一线程复用同一上游会话（看 conversationId 不变）。
 - [ ] 切换 Provider 再切回，T3 handoff 能接上，且没有双份历史。

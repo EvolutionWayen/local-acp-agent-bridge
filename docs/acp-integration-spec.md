@@ -254,6 +254,76 @@ function stateKey(sessionId) {
 - 上游不支持会话内切模型：仍然保留 thread→conversation 映射，必要时由 T3 的 handoff 补上下文。
 - 持久化用户选择，恢复会话时回填。
 
+### 5.4 命令与技能：T3 的 `/` 菜单从哪里来（2026-12-05 新增）
+
+先纠正一个常见误解：T3 的 `/` 菜单**不是全局技能库**。它由三部分组成：
+
+1. T3 内置：`/model`、`/clear`、`/side`、`/btw`；
+2. 当前选中 Provider 的 `snapshot.slashCommands`；
+3. 当前选中 Provider 的 `snapshot.skills`。
+
+切换 Provider 就换一套，互不继承。Claude 菜单里的内置命令是 Claude CLI 自己上报的，Antigravity 的技能是 T3 原生驱动扫文件得到的；**ACP Agent 必须自己通告**，否则菜单里只有 T3 内置项。
+
+#### 映射规则
+
+ACP 通过 `session/update` 的 `available_commands_update` 上报命令：
+
+```js
+await ctx.client.notify(methods.client.session.update, {
+  sessionId,
+  update: {
+    sessionUpdate: 'available_commands_update',
+    availableCommands: [
+      { name: '$gflow-media', description: 'Google Flow 生图 / 改图 / 生视频' },
+      { name: 'compact', description: '压缩当前会话上下文' },
+    ],
+  },
+});
+```
+
+T3 的归一化规则：
+
+| ACP 命令名 | T3 菜单 | 选中后插入 prompt |
+|---|---|---|
+| `$gflow-media` | `/skill:gflow-media` | `$gflow-media ` |
+| `compact` | `/compact` | `/compact ` |
+
+- `description` 必填且非空；名称稳定、唯一、小写 kebab-case 最稳。
+- 同名去重，先到先得；不要依赖 T3 帮你合并不同来源的技能。
+- `input` 可选，用于提示参数格式；普通命令可不带。
+
+#### 发送时机（最容易踩的坑）
+
+- T3 注册 Provider 时会做一次探针会话，`session/new` 之后只等 **500ms** 收 `available_commands_update`。
+- 先返回 `session/new` 响应，再 `setTimeout(0)` 发通告，避免客户端还没登记 session；通告放在任何网络请求之后会超时。
+- `session/load`、`session/resume` 也要重发。
+- 首轮 `session/prompt` 如果发现还没发成功，再补发一次。
+- 运行中允许更新；T3 会把新列表刷新到 Provider snapshot。
+
+#### 通告与执行必须一致
+
+T3 只负责把 `$name ` 文本插进 prompt，**不会**自动加载 `SKILL.md`，也不会调用上游技能。桥接必须在 `session/prompt` 里解析 `$name`：
+
+- 定位技能根目录，注入 `SKILL.md` 或一段明确的技能引导（根目录、技能文件、脚本入口、禁止猜路径）；
+- 上游是原生 Agent：可以只给路径，让它自己读；
+- 上游沙箱读不到工作区外文件：直接注入 `SKILL.md` 全文（设上限，例如 40KB）；
+- 上游有自己的技能机制：把 `$name` 映射到上游技能 ID，而不是把 `$name` 原样发给模型。
+
+只通告桥接真能执行的命令/技能。**菜单里显示了但点了没反应，比菜单为空更糟。**
+
+#### 作用域
+
+- ACP 的 `available_commands_update` 没有 cwd 维度，T3 按 Provider/Instance 级能力处理。
+- 只通告用户级/稳定技能；项目级技能不要塞进 instance 级通告，否则不同线程会串。
+- 需要项目级技能时，在 prompt 里按 cwd 动态注入引导，而不是改通告列表。
+
+#### 验收
+
+- 桥接日志或调试命令能列出通告列表（例如 `bridge.mjs --skills-list`）。
+- T3 里输入 `/` 能看到 `/skill:name`；输入 `$` 能过滤技能。
+- 选中后 prompt 里出现 `$name`，桥接能解析到真实技能并执行。
+- 重启 T3 后新 Provider 进程生效，菜单刷新；旧 ACP 进程不会自动加载新代码。
+
 ---
 
 ## 6. 流式、工具与权限
@@ -425,6 +495,7 @@ T3 在 Provider 切换时会发 bounded handoff：
 | 协议 | initialize + session/new | T3 能打开 Provider，模型选择器出现 |
 | 会话 | 同线程多轮 + load/resume | conversationId 不变，上下文连续 |
 | 能力 | 模型切换 + 档位切换 | 选择器正确，请求参数正确 |
+| 命令/技能 | `session/new` 后发 `available_commands_update` | T3 `/` 菜单出现 `/skill:name`，选中后能执行 |
 | 流式 | prompt 文本/思考/工具 | T3 逐块显示，无重复/无 JSON 泄漏 |
 | 工具 | read/write/run + 权限 + 取消 | 权限流程正确，路径受限，取消生效 |
 | 附件 | 图片/PDF/文本 | 不丢失，内容可用，真视觉/OCR 符合预期 |
@@ -442,6 +513,7 @@ T3 在 Provider 切换时会发 bounded handoff：
 - `test-tools.mjs`：PDF/命令流式/diff。
 - `test-thoughts.mjs`：思考步骤流式。
 - `test-usage-rules.mjs`：usage/项目规则/取消。
+- `test-skills.mjs`：SKILL.md 发现 + `available_commands_update` + `$name` 引导。
 
 ---
 
@@ -480,6 +552,10 @@ T3 在 Provider 切换时会发 bounded handoff：
 | 模型选择器空 | 没有 `category:'model'` 的 configOption | 按 T3 约定返回 |
 | 推理档位不显示 | 没有 `category:'thought_level'` | 增加 thought_level select |
 | 切模型档位错乱 | 档位未按模型收敛/校验 | setConfigOption 校验 + 回落默认 |
+| T3 的 `/` 菜单里没有技能/命令 | 没发 `available_commands_update`，或技能名没加 `$` | `session/new` 响应后立即发；技能用 `$name` |
+| 技能显示了但点了没反应 | 只通告、没实现执行 | prompt 解析 `$name`，注入 SKILL.md 或调用上游技能 |
+| 菜单要等很久才出现 | 通告放在 500ms 探针窗口之后 | 先回响应，`setTimeout(0)` 发；首轮 prompt 补发 |
+| 不同线程技能串味 | 把项目级技能塞进 Instance 级通告 | 只通告用户级技能；项目技能按 cwd 在 prompt 注入 |
 | 每轮新建上游会话 | 用 ACP sessionId 做映射 | 用 `T3CODE_THREAD_ID` |
 | 切换 Provider 后上下文翻倍 | 桥接又灌了一份历史 | 检测 T3 handoff，跳过自注入 |
 | 上下文太长/费 token | 全量重放历史 | 只做小增量 + `t3_thread_read` 懒加载 |
@@ -500,19 +576,20 @@ T3 在 Provider 切换时会发 bounded handoff：
 ## 14. 新 Agent 接入顺序（照做）
 
 1. **定上游**：确认上游鉴权、会话、模型目录、流式协议、工具能力、附件能力。
-2. **起骨架**：复制 `acp-bridge-template_2026-12-03.mjs`；先让 `initialize + session/new + prompt` 跑通纯文本。
+2. **起骨架**：复制 `acp-bridge-template.mjs`；先让 `initialize + session/new + prompt` 跑通纯文本。
 3. **接会话**：用 `T3CODE_THREAD_ID` 做映射，落盘 conversationId/localId。
 4. **接模型**：返回 model configOption；能切换并持久化。
 5. **接档位**：如有推理档位，加 thought_level；校验/回落。
-6. **接流式**：message/thought 分块；去重；错误转 warning。
-7. **接工具**：工具清单 + 权限 + cwd 沙箱 + 超时/取消 + 输出流/diff。
-8. **接附件**：先确认 T3 会传（capabilities boolean）；文本/PDF/图片/音频逐个处理；图片优先官方链路。
-9. **接上下文**：检测 T3 handoff、跳过自注入；实现 t3_thread_read；项目规则/cwd。
-10. **接限流**：全局单流、间隔、冷却等待/重试、幂等、跨进程锁。
-11. **接用量**：usage_update；调试日志。
-12. **注册 T3**：Provider Instance `acpRegistry`，command/args/env；确认模型选择器。
-13. **跑验收矩阵**：协议、会话、模型、档位、工具、附件、上下文、限流、子智能体、T3 端到端。
-14. **写运维说明**：启动命令、状态/缓存目录、版本升级/缓存失效、安全边界。
+6. **接命令/技能**：扫描 `SKILL.md`；`session/new` 响应后发 `available_commands_update`；prompt 解析 `$name` 并注入技能引导。
+7. **接流式**：message/thought 分块；去重；错误转 warning。
+8. **接工具**：工具清单 + 权限 + cwd 沙箱 + 超时/取消 + 输出流/diff。
+9. **接附件**：先确认 T3 会传（capabilities boolean）；文本/PDF/图片/音频逐个处理；图片优先官方链路。
+10. **接上下文**：检测 T3 handoff、跳过自注入；实现 t3_thread_read；项目规则/cwd。
+11. **接限流**：全局单流、间隔、冷却等待/重试、幂等、跨进程锁。
+12. **接用量**：usage_update；调试日志。
+13. **注册 T3**：Provider Instance `acpRegistry`，command/args/env；确认模型选择器。
+14. **跑验收矩阵**：协议、会话、模型、档位、命令/技能、工具、附件、上下文、限流、子智能体、T3 端到端。
+15. **写运维说明**：启动命令、状态/缓存目录、版本升级/缓存失效、安全边界。
 
 ---
 
@@ -525,6 +602,7 @@ T3 在 Provider 切换时会发 bounded handoff：
 | `limiter.mjs` | 跨进程 gate/chat lock、心跳、指数冷却 |
 | `t3-context.mjs` | T3 handoff 检测、增量历史、`t3_thread_read` 懒加载 |
 | `tools.mjs` | 本地工具、cwd 沙箱、命令流式输出、write_file diff、项目规则 |
+| `skills.mjs` | SKILL.md 发现与 frontmatter 解析、`$name` 技能引导、`available_commands_update` 载荷 |
 | `cdp-imagex.mjs` | 通过 CDP 借用官方客户端 ImageX 上传，拿官方 Uri、清理附件、恢复焦点 |
 | `ocr.mjs` / `pdftext.m` | 图片 OCR / PDF 正文提取兜底 |
 | `launch-client-cdp.sh` | 以 `--remote-debugging-port=9333` 重启客户端 |
@@ -538,7 +616,9 @@ T3 在 Provider 切换时会发 bounded handoff：
 - 不要用非官方上传接口的 URI 冒充官方资源；模型会说“没收到”。
 - 不要把服务端限流/推销文案当模型回答透传给用户。
 - 不要让多个 T3 线程并发打同一个消费级账号；必须全局限流。
-- 不要假设 ACP Agent 自动拥有 T3 的 MCP 工具/技能；能力要自己实现或由上层编排。
+- 不要假设 ACP Agent 自动拥有 T3 的 MCP 工具/技能；能力要自己通告、自己实现，或由上层编排。
+- 不要在 `/` 菜单里只显示技能而不实现执行；这比菜单为空更误导用户。
+- 不要把项目级技能塞进 `available_commands_update`（Instance 级），也不要让 `$name` 原样发给模型。
 - 不要在 stdout 打日志；不要在没有权限校验的情况下执行任意命令/路径。
 - 不要把调试端口暴露到局域网；不要把 Cookie/Token 写进代码或日志。
 
